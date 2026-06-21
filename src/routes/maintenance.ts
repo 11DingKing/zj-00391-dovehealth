@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { MaintenanceService } from "../services/maintenanceService";
+import { RecoveryService } from "../services/recoveryService";
 
 const router = Router();
 
@@ -94,6 +95,44 @@ router.post(
     try {
       MaintenanceService.resolveAlerts(req.params.vehicleId);
       res.json({ success: true, message: "Alerts resolved" });
+    } catch (error: any) {
+      res.status(500).json({ success: false, error: error.message });
+    }
+  },
+);
+
+router.get("/risk-stats", (req: Request, res: Response) => {
+  try {
+    const stats = RecoveryService.generateForAllVehicles();
+    res.json({ success: true, data: stats });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get("/risk-stats/vehicle/:vehicleId", (req: Request, res: Response) => {
+  try {
+    const stats = RecoveryService.getVehicleRiskStats(req.params.vehicleId);
+    if (!stats) {
+      return res
+        .status(404)
+        .json({ success: false, error: "Vehicle not found" });
+    }
+    res.json({ success: true, data: stats });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get(
+  "/vehicles/needs-early-maintenance",
+  (req: Request, res: Response) => {
+    try {
+      const stats = RecoveryService.generateForAllVehicles();
+      const needsMaintenance = stats.filter(
+        (s) => s.needs_early_maintenance === 1 && s.high_risk_rate >= 40,
+      );
+      res.json({ success: true, data: needsMaintenance });
     } catch (error: any) {
       res.status(500).json({ success: false, error: error.message });
     }

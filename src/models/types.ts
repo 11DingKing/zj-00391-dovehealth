@@ -118,3 +118,54 @@ export interface MaintenanceAlert {
   triggered_at: string;
   resolved: number;
 }
+
+export type RecoveryLevel = "excellent" | "good" | "fair" | "poor" | "critical";
+
+export type NextRideSuggestion =
+  | "normal_riding"
+  | "reduced_intensity"
+  | "active_recovery"
+  | "complete_rest"
+  | "medical_consult";
+
+export interface RideAnalysisScore {
+  heart_rate_score: number;
+  cadence_score: number;
+  night_ride_score: number;
+  route_intensity_score: number;
+  overall_score: number;
+}
+
+export interface RideRecoverySuggestion {
+  id: string;
+  rider_id: string;
+  vehicle_id: string;
+  latest_ride_session_id: string;
+  analyzed_ride_count: number;
+  analysis_period_days: number;
+  recovery_level: RecoveryLevel;
+  scores: string;
+  next_ride_suggestion: NextRideSuggestion;
+  next_ride_suggestion_detail: string;
+  needs_vehicle_inspection: number;
+  vehicle_inspection_reason: string | null;
+  high_risk_ride_count: number;
+  maintenance_adjustment_days: number;
+  recovery_tips: string | null;
+  generated_at: string;
+}
+
+export interface VehicleRiskStats {
+  vehicle_id: string;
+  model: string;
+  total_rides: number;
+  high_risk_rides: number;
+  high_risk_rate: number;
+  night_rides: number;
+  night_rides_no_lights: number;
+  high_hr_alerts: number;
+  avg_intensity_score: number;
+  suggested_maintenance_cycle: number;
+  original_maintenance_cycle: number;
+  needs_early_maintenance: number;
+}

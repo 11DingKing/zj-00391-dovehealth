@@ -144,6 +144,32 @@ export function initDb(): void {
     CREATE INDEX IF NOT EXISTS idx_health_records_rider ON health_records(rider_id);
     CREATE INDEX IF NOT EXISTS idx_risk_alerts_session ON risk_alerts(ride_session_id);
     CREATE INDEX IF NOT EXISTS idx_maintenance_vehicle ON maintenance_records(vehicle_id);
+
+    CREATE TABLE IF NOT EXISTS ride_recovery_suggestions (
+      id TEXT PRIMARY KEY,
+      rider_id TEXT NOT NULL,
+      vehicle_id TEXT NOT NULL,
+      latest_ride_session_id TEXT NOT NULL,
+      analyzed_ride_count INTEGER NOT NULL,
+      analysis_period_days INTEGER NOT NULL,
+      recovery_level TEXT NOT NULL,
+      scores TEXT NOT NULL,
+      next_ride_suggestion TEXT NOT NULL,
+      next_ride_suggestion_detail TEXT NOT NULL,
+      needs_vehicle_inspection INTEGER NOT NULL DEFAULT 0,
+      vehicle_inspection_reason TEXT,
+      high_risk_ride_count INTEGER NOT NULL DEFAULT 0,
+      maintenance_adjustment_days INTEGER NOT NULL DEFAULT 0,
+      recovery_tips TEXT,
+      generated_at TEXT NOT NULL,
+      FOREIGN KEY (rider_id) REFERENCES riders(id),
+      FOREIGN KEY (vehicle_id) REFERENCES vehicles(id),
+      FOREIGN KEY (latest_ride_session_id) REFERENCES ride_sessions(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_recovery_rider ON ride_recovery_suggestions(rider_id);
+    CREATE INDEX IF NOT EXISTS idx_recovery_vehicle ON ride_recovery_suggestions(vehicle_id);
+    CREATE INDEX IF NOT EXISTS idx_recovery_generated ON ride_recovery_suggestions(generated_at DESC);
   `);
 
   const columns = database.prepare("PRAGMA table_info(vehicles)").all() as {

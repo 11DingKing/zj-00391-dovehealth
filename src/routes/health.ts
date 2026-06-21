@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { HealthRecordService } from "../services/healthRecordService";
+import { RecoveryService } from "../services/recoveryService";
 
 const router = Router();
 
@@ -31,12 +32,27 @@ router.get("/:id", (req: Request, res: Response) => {
 
 router.get("/rider/:riderId", (req: Request, res: Response) => {
   try {
-    const { limit } = req.query;
+    const { limit, include_recovery } = req.query;
     const records = HealthRecordService.getByRider(
       req.params.riderId,
       limit ? parseInt(limit as string) : undefined,
     );
-    res.json({ success: true, data: records });
+
+    let data: any = { records };
+
+    if (include_recovery === "true") {
+      const latestRecovery = RecoveryService.getLatestByRider(
+        req.params.riderId,
+      );
+      if (latestRecovery) {
+        data.latest_recovery_suggestion = {
+          ...latestRecovery,
+          scores: JSON.parse(latestRecovery.scores),
+        };
+      }
+    }
+
+    res.json({ success: true, data });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

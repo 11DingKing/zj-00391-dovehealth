@@ -6,6 +6,7 @@ import rideRoutes from "./routes/rides";
 import healthRoutes from "./routes/health";
 import maintenanceRoutes from "./routes/maintenance";
 import statsRoutes from "./routes/stats";
+import recoveryRoutes from "./routes/recovery";
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
@@ -26,6 +27,7 @@ app.get("/", (req, res) => {
       health: "/api/health",
       maintenance: "/api/maintenance",
       stats: "/api/stats",
+      recovery: "/api/recovery",
     },
   });
 });
@@ -36,6 +38,7 @@ app.use("/api/rides", rideRoutes);
 app.use("/api/health", healthRoutes);
 app.use("/api/maintenance", maintenanceRoutes);
 app.use("/api/stats", statsRoutes);
+app.use("/api/recovery", recoveryRoutes);
 
 app.use(
   (
@@ -86,6 +89,24 @@ app.listen(PORT, () => {
   console.log(`  GET  /api/stats/models          - 按车型统计`);
   console.log(`  GET  /api/stats/models/:model   - 单车型统计`);
   console.log(`  GET  /api/stats/rider/:riderId  - 骑手统计`);
+  console.log();
+  console.log(`  POST /api/recovery/generate     - 生成骑行恢复建议`);
+  console.log(`  GET  /api/recovery/:id          - 获取恢复建议详情`);
+  console.log(
+    `  GET  /api/recovery/rider/:riderId/latest - 获取骑手最新恢复建议`,
+  );
+  console.log(`  GET  /api/recovery/rider/:riderId - 获取骑手历史恢复建议`);
+  console.log(
+    `  GET  /api/recovery/vehicle/:vehicleId/latest - 获取车辆最新恢复建议`,
+  );
+  console.log();
+  console.log(`  GET  /api/maintenance/risk-stats - 获取所有车辆风险统计`);
+  console.log(
+    `  GET  /api/maintenance/risk-stats/vehicle/:vehicleId - 单车风险统计`,
+  );
+  console.log(
+    `  GET  /api/maintenance/vehicles/needs-early-maintenance - 需提前保养车辆`,
+  );
   console.log();
 });
 

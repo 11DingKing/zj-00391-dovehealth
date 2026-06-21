@@ -10,6 +10,7 @@ import {
 import { VehicleService } from "./vehicleService";
 import { RiderService } from "./riderService";
 import { HealthRecordService } from "./healthRecordService";
+import { RecoveryService } from "./recoveryService";
 
 export interface StartRideParams {
   vehicle_id: string;
@@ -297,6 +298,7 @@ export class RideService {
   static endRide(sessionId: string): {
     session: RideSession;
     healthRecord: any;
+    recoverySuggestion?: any;
   } {
     const db = getDb();
     const session = this.getSessionById(sessionId);
@@ -354,7 +356,19 @@ export class RideService {
 
     const healthRecord = HealthRecordService.createFromRide(sessionId);
 
-    return { session: this.getSessionById(sessionId)!, healthRecord };
+    let recoverySuggestion = null;
+    try {
+      recoverySuggestion = RecoveryService.generateRecoverySuggestion({
+        rider_id: session.rider_id,
+        vehicle_id: session.vehicle_id,
+      });
+    } catch (e) {}
+
+    return {
+      session: this.getSessionById(sessionId)!,
+      healthRecord,
+      recoverySuggestion,
+    };
   }
 
   static getSessionById(id: string): RideSession | undefined {

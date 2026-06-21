@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { getDb } from "../db";
 import { MaintenanceRecord, MaintenanceAlert, Vehicle } from "../models/types";
 import { VehicleService } from "./vehicleService";
+import { RecoveryService } from "./recoveryService";
 
 export interface CreateMaintenanceParams {
   vehicle_id: string;
@@ -118,6 +119,41 @@ export class MaintenanceService {
       `,
         )
         .get(vehicle.id) as MaintenanceAlert | undefined;
+
+      const vehicleRiskStats = RecoveryService.getVehicleRiskStats(vehicle.id);
+
+      if (
+        vehicleRiskStats &&
+        vehicleRiskStats.needs_early_maintenance === 1 &&
+        vehicleRiskStats.high_risk_rate >= 40
+      ) {
+        if (!existingAlert || existingAlert.alert_type !== "high_risk") {
+          this.resolveAlerts(vehicle.id);
+          const riskDetail = [
+            vehicleRiskStats.high_risk_rides > 0
+              ? `高风险骑行${vehicleRiskStats.high_risk_rides}次`
+              : null,
+            vehicleRiskStats.night_rides_no_lights > 0
+              ? `夜骑未开灯${vehicleRiskStats.night_rides_no_lights}次`
+              : null,
+            vehicleRiskStats.high_hr_alerts > 0
+              ? `高心率告警${vehicleRiskStats.high_hr_alerts}次`
+              : null,
+          ]
+            .filter(Boolean)
+            .join("，");
+
+          const alert = this.createAlert(
+            vehicle.id,
+            "high_risk",
+            `车辆 ${vehicle.model} (${vehicle.batch}) 因高风险骑行频繁（${riskDetail}），建议提前${vehicleRiskStats.original_maintenance_cycle - vehicleRiskStats.suggested_maintenance_cycle}天进行保养`,
+            dueDate.toISOString(),
+            Math.max(0, daysDiff),
+          );
+          newAlerts.push(alert);
+          continue;
+        }
+      }
 
       if (daysDiff <= 7 && daysDiff > 0) {
         if (!existingAlert || existingAlert.alert_type !== "upcoming") {
