@@ -1,6 +1,8 @@
 import { getDb } from "../db";
 import { VehicleService } from "./vehicleService";
 import { RecoveryService } from "./recoveryService";
+import { RideService, MIN_VALID_RIDE_KM } from "./rideService";
+import { RideSession } from "../models/types";
 
 export interface ModelStats {
   model: string;
@@ -49,23 +51,33 @@ export class StatsService {
     const totalRiders = (
       db.prepare("SELECT COUNT(*) as count FROM riders").get() as any
     ).count;
-    const totalRides = (
-      db
+
+    const validSessions = RideService.getCompletedSessions(true);
+    const totalRides = validSessions.length;
+    const totalKm = validSessions.reduce(
+      (sum, s) => sum + (s.total_km || 0),
+      0,
+    );
+    const validSessionIds = validSessions.map((s) => s.id);
+
+    let totalAlerts = 0;
+    let totalFatigueAlerts = 0;
+    if (validSessionIds.length > 0) {
+      const placeholders = validSessionIds.map(() => "?").join(",");
+      const alertsResult = db
         .prepare(
-          "SELECT COUNT(*) as count FROM ride_sessions WHERE status = 'completed'",
+          `
+        SELECT 
+          COUNT(*) as count,
+          COALESCE(SUM(CASE WHEN alert_type = 'fatigue_ride' THEN 1 ELSE 0 END), 0) as fatigue_count
+        FROM risk_alerts 
+        WHERE ride_session_id IN (${placeholders})
+      `,
         )
-        .get() as any
-    ).count;
-    const totalKm = (
-      db
-        .prepare(
-          "SELECT COALESCE(SUM(total_km), 0) as total FROM ride_sessions WHERE status = ?",
-        )
-        .get("completed") as any
-    ).total;
-    const totalAlerts = (
-      db.prepare("SELECT COUNT(*) as count FROM risk_alerts").get() as any
-    ).count;
+        .get(...validSessionIds) as { count: number; fatigue_count: number };
+      totalAlerts = alertsResult.count || 0;
+      totalFatigueAlerts = alertsResult.fatigue_count || 0;
+    }
 
     const vehiclesByStatusRows = db
       .prepare(
@@ -94,13 +106,6 @@ export class StatsService {
       (sum, m) => sum + m.vehicles_needing_early_maintenance,
       0,
     );
-    const totalFatigueAlerts = (
-      db
-        .prepare(
-          "SELECT COUNT(*) as count FROM risk_alerts WHERE alert_type = 'fatigue_ride'",
-        )
-        .get() as any
-    ).count;
 
     return {
       total_vehicles: totalVehicles,
@@ -152,6 +157,14 @@ export class StatsService {
         .get(model) as any
     ).count;
 
+    const activeVehicleIds = db
+      .prepare(
+        `
+      SELECT id FROM vehicles WHERE model = ? AND status != 'retired'
+    `,
+      )
+      .all(model) as { id: string }[];
+
     const activeRiders = (
       db
         .prepare(
@@ -167,70 +180,66 @@ export class StatsService {
         .get(model) as any
     ).count;
 
-    const ridesResult = db
-      .prepare(
-        `
-      SELECT 
-        COUNT(*) as total_rides,
-        COALESCE(SUM(rs.total_km), 0) as total_km,
-        COALESCE(AVG(rs.total_km), 0) as avg_ride_distance,
-        COALESCE(AVG(rs.avg_heart_rate), 0) as avg_heart_rate,
-        COALESCE(AVG(rs.avg_cadence), 0) as avg_cadence,
-        COALESCE(AVG(rs.avg_speed), 0) as avg_speed,
-        COALESCE(SUM(rs.is_night_ride), 0) as night_rides,
-        COALESCE(SUM(CASE WHEN rs.is_night_ride = 1 AND rs.lights_on = 0 THEN 1 ELSE 0 END), 0) as night_rides_no_lights
-      FROM ride_sessions rs
-      INNER JOIN vehicles v ON rs.vehicle_id = v.id
-      WHERE v.model = ? AND rs.status = 'completed'
-    `,
-      )
-      .get(model) as any;
+    let validRides: RideSession[] = [];
+    for (const v of activeVehicleIds) {
+      validRides.push(
+        ...RideService.getCompletedSessions(true, undefined, v.id),
+      );
+    }
+    const validSessionIds = validRides.map((r) => r.id);
 
-    const totalAlerts = (
-      db
+    const totalRides = validRides.length;
+    const totalKm = validRides.reduce((sum, r) => sum + (r.total_km || 0), 0);
+    const avgRideDistance = totalRides > 0 ? totalKm / totalRides : 0;
+    const avgHr =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_heart_rate || 0), 0) /
+          totalRides
+        : 0;
+    const avgCadence =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_cadence || 0), 0) /
+          totalRides
+        : 0;
+    const avgSpeed =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_speed || 0), 0) /
+          totalRides
+        : 0;
+    const nightRides = validRides.filter((r) => r.is_night_ride === 1).length;
+    const nightRidesNoLights = validRides.filter(
+      (r) => r.is_night_ride === 1 && r.lights_on === 0,
+    ).length;
+
+    let totalAlerts = 0;
+    let fatigueRidesCount = 0;
+    if (validSessionIds.length > 0) {
+      const placeholders = validSessionIds.map(() => "?").join(",");
+      const alertsResult = db
         .prepare(
           `
-      SELECT COUNT(*) as count
-      FROM risk_alerts ra
-      INNER JOIN vehicles v ON ra.vehicle_id = v.id
-      WHERE v.model = ?
-    `,
+        SELECT 
+          COUNT(*) as count,
+          COALESCE(SUM(CASE WHEN alert_type = 'fatigue_ride' THEN 1 ELSE 0 END), 0) as fatigue_count
+        FROM risk_alerts 
+        WHERE ride_session_id IN (${placeholders})
+      `,
         )
-        .get(model) as any
-    ).count;
+        .get(...validSessionIds) as { count: number; fatigue_count: number };
+      totalAlerts = alertsResult.count || 0;
+      fatigueRidesCount = alertsResult.fatigue_count || 0;
+    }
 
-    const fatigueRidesCount = (
-      db
-        .prepare(
-          `
-      SELECT COUNT(*) as count
-      FROM risk_alerts ra
-      INNER JOIN vehicles v ON ra.vehicle_id = v.id
-      WHERE v.model = ? AND ra.alert_type = 'fatigue_ride'
-    `,
-        )
-        .get(model) as any
-    ).count;
-
-    const totalRides = ridesResult.total_rides || 0;
     const alertHitRate =
       totalRides > 0
         ? Number(((totalAlerts / totalRides) * 100).toFixed(1))
         : 0;
 
-    const vehicles = db
-      .prepare(
-        `
-      SELECT id FROM vehicles WHERE model = ? AND status != 'retired'
-    `,
-      )
-      .all(model) as { id: string }[];
-
     let highRiskRidesTotal = 0;
     let vehiclesNeedingEarlyMaintenance = 0;
     let totalMaintenanceAdjustment = 0;
 
-    for (const vehicle of vehicles) {
+    for (const vehicle of activeVehicleIds) {
       const riskStats = RecoveryService.getVehicleRiskStats(vehicle.id);
       if (riskStats) {
         highRiskRidesTotal += riskStats.high_risk_rides;
@@ -252,8 +261,10 @@ export class StatsService {
         : 0;
 
     const avgMaintenanceAdjustment =
-      vehicles.length > 0
-        ? Number((totalMaintenanceAdjustment / vehicles.length).toFixed(1))
+      activeVehicleIds.length > 0
+        ? Number(
+            (totalMaintenanceAdjustment / activeVehicleIds.length).toFixed(1),
+          )
         : 0;
 
     return {
@@ -261,17 +272,17 @@ export class StatsService {
       total_vehicles: totalVehicles,
       active_riders: activeRiders || 0,
       total_rides: totalRides,
-      total_km: Number(ridesResult.total_km?.toFixed(2) || 0),
-      avg_ride_distance: Number(ridesResult.avg_ride_distance?.toFixed(2) || 0),
+      total_km: Number(totalKm.toFixed(2)),
+      avg_ride_distance: Number(avgRideDistance.toFixed(2)),
       total_alerts: totalAlerts,
       alert_hit_rate: alertHitRate,
-      avg_heart_rate: Number(ridesResult.avg_heart_rate?.toFixed(1) || 0),
-      avg_cadence: Number(ridesResult.avg_cadence?.toFixed(1) || 0),
-      avg_speed: Number(ridesResult.avg_speed?.toFixed(1) || 0),
+      avg_heart_rate: Number(avgHr.toFixed(1)),
+      avg_cadence: Number(avgCadence.toFixed(1)),
+      avg_speed: Number(avgSpeed.toFixed(1)),
       high_risk_rides: highRiskRidesTotal,
       high_risk_rate: highRiskRate,
-      night_rides: Number(ridesResult.night_rides || 0),
-      night_rides_no_lights: Number(ridesResult.night_rides_no_lights || 0),
+      night_rides: nightRides,
+      night_rides_no_lights: nightRidesNoLights,
       fatigue_rides_count: fatigueRidesCount,
       vehicles_needing_early_maintenance: vehiclesNeedingEarlyMaintenance,
       avg_maintenance_adjustment_days: avgMaintenanceAdjustment,
@@ -281,45 +292,52 @@ export class StatsService {
   static getRiderStats(riderId: string): any {
     const db = getDb();
 
-    const ridesResult = db
-      .prepare(
-        `
-      SELECT 
-        COUNT(*) as total_rides,
-        COALESCE(SUM(total_km), 0) as total_km,
-        COALESCE(AVG(total_km), 0) as avg_ride_distance,
-        COALESCE(AVG(avg_heart_rate), 0) as avg_heart_rate,
-        COALESCE(AVG(avg_cadence), 0) as avg_cadence,
-        COALESCE(AVG(avg_speed), 0) as avg_speed
-      FROM ride_sessions
-      WHERE rider_id = ? AND status = 'completed'
-    `,
-      )
-      .get(riderId) as any;
+    const validRides = RideService.getCompletedSessions(true, riderId);
+    const validSessionIds = validRides.map((r) => r.id);
 
-    const totalAlerts = (
-      db
+    const totalRides = validRides.length;
+    const totalKm = validRides.reduce((sum, r) => sum + (r.total_km || 0), 0);
+    const avgRideDistance = totalRides > 0 ? totalKm / totalRides : 0;
+    const avgHr =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_heart_rate || 0), 0) /
+          totalRides
+        : 0;
+    const avgCadence =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_cadence || 0), 0) /
+          totalRides
+        : 0;
+    const avgSpeed =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_speed || 0), 0) /
+          totalRides
+        : 0;
+
+    let totalAlerts = 0;
+    let alertTypes: { alert_type: string; count: number }[] = [];
+    if (validSessionIds.length > 0) {
+      const placeholders = validSessionIds.map(() => "?").join(",");
+      totalAlerts = (
+        db
+          .prepare(
+            `SELECT COUNT(*) as count FROM risk_alerts WHERE ride_session_id IN (${placeholders})`,
+          )
+          .get(...validSessionIds) as any
+      ).count;
+      alertTypes = db
         .prepare(
           `
-      SELECT COUNT(*) as count FROM risk_alerts WHERE rider_id = ?
-    `,
+        SELECT alert_type, COUNT(*) as count
+        FROM risk_alerts
+        WHERE ride_session_id IN (${placeholders})
+        GROUP BY alert_type
+        ORDER BY count DESC
+      `,
         )
-        .get(riderId) as any
-    ).count;
+        .all(...validSessionIds) as { alert_type: string; count: number }[];
+    }
 
-    const alertTypes = db
-      .prepare(
-        `
-      SELECT alert_type, COUNT(*) as count
-      FROM risk_alerts
-      WHERE rider_id = ?
-      GROUP BY alert_type
-      ORDER BY count DESC
-    `,
-      )
-      .all(riderId) as { alert_type: string; count: number }[];
-
-    const totalRides = ridesResult.total_rides || 0;
     const alertHitRate =
       totalRides > 0
         ? Number(((totalAlerts / totalRides) * 100).toFixed(1))
@@ -328,11 +346,11 @@ export class StatsService {
     return {
       rider_id: riderId,
       total_rides: totalRides,
-      total_km: Number(ridesResult.total_km?.toFixed(2) || 0),
-      avg_ride_distance: Number(ridesResult.avg_ride_distance?.toFixed(2) || 0),
-      avg_heart_rate: Number(ridesResult.avg_heart_rate?.toFixed(1) || 0),
-      avg_cadence: Number(ridesResult.avg_cadence?.toFixed(1) || 0),
-      avg_speed: Number(ridesResult.avg_speed?.toFixed(1) || 0),
+      total_km: Number(totalKm.toFixed(2)),
+      avg_ride_distance: Number(avgRideDistance.toFixed(2)),
+      avg_heart_rate: Number(avgHr.toFixed(1)),
+      avg_cadence: Number(avgCadence.toFixed(1)),
+      avg_speed: Number(avgSpeed.toFixed(1)),
       total_alerts: totalAlerts,
       alert_hit_rate: alertHitRate,
       alert_types: alertTypes,
@@ -347,10 +365,11 @@ export class StatsService {
       SELECT COUNT(DISTINCT rider_id) as count
       FROM ride_sessions
       WHERE status = 'completed'
+        AND total_km >= ?
         AND start_time > datetime('now', '-' || ? || ' days')
     `,
       )
-      .get(days) as { count: number };
+      .get(MIN_VALID_RIDE_KM, days) as { count: number };
     return result.count;
   }
 }

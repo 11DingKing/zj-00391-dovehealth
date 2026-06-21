@@ -12,6 +12,14 @@ import { RiderService } from "./riderService";
 import { HealthRecordService } from "./healthRecordService";
 import { RecoveryService } from "./recoveryService";
 
+export const MIN_VALID_RIDE_KM = 1.0;
+
+export function isValidRide(km: number, durationSeconds?: number): boolean {
+  if (km < MIN_VALID_RIDE_KM) return false;
+  if (durationSeconds !== undefined && durationSeconds < 60) return false;
+  return true;
+}
+
 export interface StartRideParams {
   vehicle_id: string;
   rider_id: string;
@@ -43,6 +51,21 @@ export class RideService {
 
     const rider = RiderService.getById(params.rider_id);
     if (!rider) throw new Error("Rider not found");
+
+    const existingActive = db
+      .prepare(
+        `
+      SELECT id FROM ride_sessions 
+      WHERE (vehicle_id = ? OR rider_id = ?) AND status = 'active'
+      LIMIT 1
+    `,
+      )
+      .get(params.vehicle_id, params.rider_id) as { id: string } | undefined;
+    if (existingActive) {
+      throw new Error(
+        "An active ride session already exists for this vehicle or rider",
+      );
+    }
 
     const isNightRide = params.is_night_ride ?? false;
     const lightsOn = params.lights_on ?? true;
@@ -303,11 +326,29 @@ export class RideService {
     const db = getDb();
     const session = this.getSessionById(sessionId);
     if (!session) throw new Error("Ride session not found");
-    if (session.status !== "active")
-      throw new Error("Ride session already ended");
+
+    if (session.status !== "active") {
+      const existingHealthRecord = db
+        .prepare("SELECT * FROM health_records WHERE ride_session_id = ?")
+        .get(sessionId);
+      const existingRecovery = db
+        .prepare(
+          "SELECT * FROM ride_recovery_suggestions WHERE latest_ride_session_id = ? ORDER BY generated_at DESC LIMIT 1",
+        )
+        .get(sessionId);
+      return {
+        session,
+        healthRecord: existingHealthRecord ?? null,
+        recoverySuggestion: existingRecovery ?? undefined,
+      };
+    }
 
     const endTime = new Date().toISOString();
     const dataPoints = this.getDataPoints(sessionId);
+
+    const durationMs =
+      new Date(endTime).getTime() - new Date(session.start_time).getTime();
+    const durationSeconds = Math.round(durationMs / 1000);
 
     if (dataPoints.length === 0) {
       db.prepare(
@@ -339,10 +380,10 @@ export class RideService {
         ? speedValues.reduce((a, b) => a + b, 0) / speedValues.length
         : 0;
 
-    const durationMs =
-      new Date(endTime).getTime() - new Date(session.start_time).getTime();
     const durationHours = durationMs / (1000 * 60 * 60);
     const totalKm = avgSpeed * durationHours;
+
+    const validRide = isValidRide(totalKm, durationSeconds);
 
     db.prepare(
       `
@@ -352,17 +393,31 @@ export class RideService {
     `,
     ).run(endTime, totalKm, avgSpeed, avgHr, avgCadence, sessionId);
 
-    VehicleService.addKm(session.vehicle_id, totalKm);
+    if (validRide) {
+      VehicleService.addKm(session.vehicle_id, totalKm);
+    }
 
-    const healthRecord = HealthRecordService.createFromRide(sessionId);
+    let healthRecord = null;
+    if (validRide) {
+      const existingHr = db
+        .prepare("SELECT id FROM health_records WHERE ride_session_id = ?")
+        .get(sessionId);
+      if (!existingHr) {
+        try {
+          healthRecord = HealthRecordService.createFromRide(sessionId);
+        } catch (e) {}
+      }
+    }
 
     let recoverySuggestion = null;
-    try {
-      recoverySuggestion = RecoveryService.generateRecoverySuggestion({
-        rider_id: session.rider_id,
-        vehicle_id: session.vehicle_id,
-      });
-    } catch (e) {}
+    if (validRide) {
+      try {
+        recoverySuggestion = RecoveryService.generateRecoverySuggestion({
+          rider_id: session.rider_id,
+          vehicle_id: session.vehicle_id,
+        });
+      } catch (e) {}
+    }
 
     return {
       session: this.getSessionById(sessionId)!,
@@ -398,30 +453,66 @@ export class RideService {
       .all(sessionId) as RideDataPoint[];
   }
 
-  static getSessionsByRider(riderId: string): RideSession[] {
+  static getSessionsByRider(
+    riderId: string,
+    validOnly: boolean = false,
+  ): RideSession[] {
     const db = getDb();
-    return db
-      .prepare(
-        `
+    let sql = `
       SELECT * FROM ride_sessions 
       WHERE rider_id = ? 
-      ORDER BY start_time DESC
-    `,
-      )
-      .all(riderId) as RideSession[];
+    `;
+    if (validOnly) {
+      sql += ` AND status = 'completed' AND total_km >= ${MIN_VALID_RIDE_KM}`;
+    }
+    sql += " ORDER BY start_time DESC";
+    return db.prepare(sql).all(riderId) as RideSession[];
   }
 
-  static getSessionsByVehicle(vehicleId: string): RideSession[] {
+  static getSessionsByVehicle(
+    vehicleId: string,
+    validOnly: boolean = false,
+  ): RideSession[] {
     const db = getDb();
-    return db
-      .prepare(
-        `
+    let sql = `
       SELECT * FROM ride_sessions 
       WHERE vehicle_id = ? 
-      ORDER BY start_time DESC
-    `,
-      )
-      .all(vehicleId) as RideSession[];
+    `;
+    if (validOnly) {
+      sql += ` AND status = 'completed' AND total_km >= ${MIN_VALID_RIDE_KM}`;
+    }
+    sql += " ORDER BY start_time DESC";
+    return db.prepare(sql).all(vehicleId) as RideSession[];
+  }
+
+  static getCompletedSessions(
+    validOnly: boolean = true,
+    riderId?: string,
+    vehicleId?: string,
+  ): RideSession[] {
+    const db = getDb();
+    let sql = "SELECT * FROM ride_sessions WHERE status = 'completed'";
+    const params: any[] = [];
+
+    if (validOnly) {
+      sql += ` AND total_km >= ${MIN_VALID_RIDE_KM}`;
+    }
+    if (riderId) {
+      sql += " AND rider_id = ?";
+      params.push(riderId);
+    }
+    if (vehicleId) {
+      sql += " AND vehicle_id = ?";
+      params.push(vehicleId);
+    }
+
+    sql += " ORDER BY start_time DESC";
+    return db.prepare(sql).all(...params) as RideSession[];
+  }
+
+  static getValidSessionIds(riderId?: string, vehicleId?: string): string[] {
+    const sessions = this.getCompletedSessions(true, riderId, vehicleId);
+    return sessions.map((s) => s.id);
   }
 
   static getAlerts(sessionId: string): RiskAlert[] {

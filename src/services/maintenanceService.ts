@@ -102,7 +102,11 @@ export class MaintenanceService {
     const newAlerts: MaintenanceAlert[] = [];
 
     for (const vehicle of vehicles) {
-      if (vehicle.status === "retired" || !vehicle.next_maintenance_date)
+      if (
+        vehicle.status === "retired" ||
+        vehicle.status === "maintenance" ||
+        !vehicle.next_maintenance_date
+      )
         continue;
 
       const now = new Date();
@@ -143,43 +147,61 @@ export class MaintenanceService {
             .filter(Boolean)
             .join("，");
 
+          const adjustedDays =
+            vehicleRiskStats.original_maintenance_cycle -
+            vehicleRiskStats.suggested_maintenance_cycle;
+
           const alert = this.createAlert(
             vehicle.id,
             "high_risk",
-            `车辆 ${vehicle.model} (${vehicle.batch}) 因高风险骑行频繁（${riskDetail}），建议提前${vehicleRiskStats.original_maintenance_cycle - vehicleRiskStats.suggested_maintenance_cycle}天进行保养`,
+            `车辆 ${vehicle.model} (${vehicle.batch}) 因高风险骑行频繁（${riskDetail}），建议提前${adjustedDays}天进行保养`,
             dueDate.toISOString(),
-            Math.max(0, daysDiff),
+            daysDiff,
           );
           newAlerts.push(alert);
           continue;
         }
       }
 
-      if (daysDiff <= 7 && daysDiff > 0) {
-        if (!existingAlert || existingAlert.alert_type !== "upcoming") {
-          this.resolveAlerts(vehicle.id);
-          const alert = this.createAlert(
-            vehicle.id,
-            "upcoming",
-            `车辆 ${vehicle.model} (${vehicle.batch}) 将于 ${daysDiff} 天后到期保养`,
-            vehicle.next_maintenance_date,
-            -daysDiff,
-          );
-          newAlerts.push(alert);
-        }
-      } else if (daysDiff <= 0) {
+      let alertType: string | null = null;
+      let alertMessage = "";
+
+      if (daysDiff < 0) {
+        alertType = "overdue";
         const daysOverdue = Math.abs(daysDiff);
-        if (!existingAlert || existingAlert.alert_type !== "overdue") {
+        if (daysOverdue >= 30) {
+          alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 已严重逾期 ${daysOverdue} 天未保养，请立即安排保养，否则可能影响行车安全`;
+        } else {
+          alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 已逾期 ${daysOverdue} 天未保养，请尽快安排保养`;
+        }
+      } else if (daysDiff === 0) {
+        alertType = "overdue";
+        alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 今天到期保养，请及时安排`;
+      } else if (daysDiff <= 3) {
+        alertType = "upcoming_urgent";
+        alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 将在 ${daysDiff} 天后到期保养，请尽快安排时间`;
+      } else if (daysDiff <= 7) {
+        alertType = "upcoming";
+        alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 将于 ${daysDiff} 天后到期保养`;
+      } else if (daysDiff <= 14) {
+        alertType = "upcoming_early";
+        alertMessage = `车辆 ${vehicle.model} (${vehicle.batch}) 将在 ${daysDiff} 天后到期保养，建议提前预约`;
+      }
+
+      if (alertType) {
+        if (!existingAlert || existingAlert.alert_type !== alertType) {
           this.resolveAlerts(vehicle.id);
           const alert = this.createAlert(
             vehicle.id,
-            "overdue",
-            `车辆 ${vehicle.model} (${vehicle.batch}) 已逾期 ${daysOverdue} 天未保养，请尽快安排保养`,
+            alertType,
+            alertMessage,
             vehicle.next_maintenance_date,
-            daysOverdue,
+            daysDiff,
           );
           newAlerts.push(alert);
         }
+      } else if (existingAlert) {
+        this.resolveAlerts(vehicle.id);
       }
     }
 
@@ -243,7 +265,7 @@ export class MaintenanceService {
       .prepare(
         `
       SELECT v.* FROM vehicles v
-      WHERE v.status != 'retired'
+      WHERE v.status NOT IN ('retired', 'maintenance')
         AND v.next_maintenance_date IS NOT NULL
         AND date(v.next_maintenance_date) < date('now')
       ORDER BY v.next_maintenance_date ASC
@@ -258,7 +280,7 @@ export class MaintenanceService {
       .prepare(
         `
       SELECT v.* FROM vehicles v
-      WHERE v.status != 'retired'
+      WHERE v.status NOT IN ('retired', 'maintenance')
         AND v.next_maintenance_date IS NOT NULL
         AND date(v.next_maintenance_date) BETWEEN date('now') AND date('now', '+' || ? || ' days')
       ORDER BY v.next_maintenance_date ASC

@@ -178,4 +178,18 @@ router.get("/models/list", (req: Request, res: Response) => {
   }
 });
 
+router.get("/:id/profile", (req: Request, res: Response) => {
+  try {
+    const profile = VehicleService.getVehicleProfile(req.params.id);
+    if (!profile) {
+      return res
+        .status(404)
+        .json({ success: false, error: "Vehicle not found" });
+    }
+    res.json({ success: true, data: profile });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 export default router;

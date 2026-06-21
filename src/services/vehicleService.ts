@@ -1,6 +1,19 @@
 import { v4 as uuidv4 } from "uuid";
 import { getDb } from "../db";
-import { Vehicle, VehicleStatus, FrameMaterial } from "../models/types";
+import {
+  Vehicle,
+  VehicleStatus,
+  FrameMaterial,
+  RideSession,
+  HealthRecord,
+  MaintenanceRecord,
+  MaintenanceAlert,
+} from "../models/types";
+import { RideService, MIN_VALID_RIDE_KM, isValidRide } from "./rideService";
+import { RecoveryService } from "./recoveryService";
+import { MaintenanceService } from "./maintenanceService";
+import { HealthRecordService } from "./healthRecordService";
+import { VehicleRiskStats } from "../models/types";
 
 export interface CreateVehicleParams {
   model: string;
@@ -229,5 +242,105 @@ export class VehicleService {
       .prepare("SELECT DISTINCT model FROM vehicles ORDER BY model")
       .all() as { model: string }[];
     return rows.map((r) => r.model);
+  }
+
+  static getVehicleProfile(vehicleId: string): any | null {
+    const db = getDb();
+    const vehicle = this.getById(vehicleId);
+    if (!vehicle) return null;
+
+    const validRides = RideService.getCompletedSessions(
+      true,
+      undefined,
+      vehicleId,
+    );
+    const validSessionIds = validRides.map((r) => r.id);
+
+    const totalRides = validRides.length;
+    const totalKm = validRides.reduce((sum, r) => sum + (r.total_km || 0), 0);
+    const avgRideDistance = totalRides > 0 ? totalKm / totalRides : 0;
+    const avgHr =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_heart_rate || 0), 0) /
+          totalRides
+        : 0;
+    const avgCadence =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_cadence || 0), 0) /
+          totalRides
+        : 0;
+    const avgSpeed =
+      totalRides > 0
+        ? validRides.reduce((sum, r) => sum + (r.avg_speed || 0), 0) /
+          totalRides
+        : 0;
+    const nightRides = validRides.filter((r) => r.is_night_ride === 1).length;
+    const nightRidesNoLights = validRides.filter(
+      (r) => r.is_night_ride === 1 && r.lights_on === 0,
+    ).length;
+
+    let totalAlerts = 0;
+    const alertTypes: { alert_type: string; count: number }[] = [];
+    if (validSessionIds.length > 0) {
+      const placeholders = validSessionIds.map(() => "?").join(",");
+      const alertsResult = db
+        .prepare(
+          `SELECT COUNT(*) as count FROM risk_alerts WHERE ride_session_id IN (${placeholders})`,
+        )
+        .get(...validSessionIds) as { count: number };
+      totalAlerts = alertsResult.count || 0;
+
+      const alertTypeRows = db
+        .prepare(
+          `
+        SELECT alert_type, COUNT(*) as count
+        FROM risk_alerts
+        WHERE ride_session_id IN (${placeholders})
+        GROUP BY alert_type
+        ORDER BY count DESC
+      `,
+        )
+        .all(...validSessionIds) as { alert_type: string; count: number }[];
+      alertTypes.push(...alertTypeRows);
+    }
+
+    const alertHitRate =
+      totalRides > 0
+        ? Number(((totalAlerts / totalRides) * 100).toFixed(1))
+        : 0;
+
+    const riskStats = RecoveryService.getVehicleRiskStats(vehicleId);
+
+    const maintenanceRecords =
+      MaintenanceService.getRecordsByVehicle(vehicleId);
+    const maintenanceAlerts = MaintenanceService.getAlerts(vehicleId, false);
+
+    const healthRecords = HealthRecordService.getByVehicle(vehicleId, 10);
+
+    const latestRecovery = RecoveryService.getLatestByVehicle(vehicleId);
+
+    return {
+      vehicle,
+      ride_stats: {
+        total_rides: totalRides,
+        total_km: Number(totalKm.toFixed(2)),
+        avg_ride_distance: Number(avgRideDistance.toFixed(2)),
+        avg_heart_rate: Number(avgHr.toFixed(1)),
+        avg_cadence: Number(avgCadence.toFixed(1)),
+        avg_speed: Number(avgSpeed.toFixed(1)),
+        night_rides: nightRides,
+        night_rides_no_lights: nightRidesNoLights,
+        total_alerts: totalAlerts,
+        alert_hit_rate: alertHitRate,
+        alert_types: alertTypes,
+      },
+      risk_stats: riskStats,
+      maintenance: {
+        records: maintenanceRecords,
+        alerts: maintenanceAlerts,
+      },
+      recent_health_records: healthRecords,
+      latest_recovery: latestRecovery ?? null,
+    };
   }
 }

@@ -11,7 +11,7 @@ import {
   RiskAlert,
   VehicleRiskStats,
 } from "../models/types";
-import { RideService } from "./rideService";
+import { RideService, MIN_VALID_RIDE_KM } from "./rideService";
 import { RiderService } from "./riderService";
 import { VehicleService } from "./vehicleService";
 import { MaintenanceService } from "./maintenanceService";
@@ -156,12 +156,13 @@ export class RecoveryService {
       SELECT * FROM ride_sessions 
       WHERE rider_id = ? 
         AND status = 'completed'
+        AND total_km >= ?
         AND start_time > datetime('now', '-' || ? || ' days')
       ORDER BY start_time DESC
       LIMIT ?
     `,
       )
-      .all(riderId, lookbackDays, maxRides) as RideSession[];
+      .all(riderId, MIN_VALID_RIDE_KM, lookbackDays, maxRides) as RideSession[];
   }
 
   private static calculateAnalysisScores(
@@ -432,13 +433,16 @@ export class RecoveryService {
     let detail = details[suggestion];
 
     if (scores.heart_rate_score < 70) {
-      detail += " 特别注意：近期心率偏高，骑行时请密切关注心率变化，避免进入高心率区间。";
+      detail +=
+        " 特别注意：近期心率偏高，骑行时请密切关注心率变化，避免进入高心率区间。";
     }
     if (scores.night_ride_score < 70) {
-      detail += " 特别注意：近期夜骑频次较高或存在安全隐患，建议减少夜骑，如需夜骑务必开启车灯并佩戴反光装备。";
+      detail +=
+        " 特别注意：近期夜骑频次较高或存在安全隐患，建议减少夜骑，如需夜骑务必开启车灯并佩戴反光装备。";
     }
     if (scores.cadence_score < 70) {
-      detail += " 特别注意：踏频效率偏低，建议调整档位，保持80-95rpm的高效踏频区间。";
+      detail +=
+        " 特别注意：踏频效率偏低，建议调整档位，保持80-95rpm的高效踏频区间。";
     }
 
     return detail;
@@ -663,19 +667,30 @@ export class RecoveryService {
     const vehicle = VehicleService.getById(vehicleId);
     if (!vehicle) return null;
 
-    const rides = RideService.getSessionsByVehicle(vehicleId).filter(
-      (r) => r.status === "completed",
+    const validRides = RideService.getCompletedSessions(
+      true,
+      undefined,
+      vehicleId,
     );
-    const alerts = RideService.getAllAlerts(undefined, vehicleId);
-
     const lookbackDays = 30;
     const cutoffTime = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
-    const recentRides = rides.filter(
+    const recentRides = validRides.filter(
       (r) => new Date(r.start_time).getTime() > cutoffTime,
     );
-    const recentAlerts = alerts.filter(
-      (a) => new Date(a.triggered_at).getTime() > cutoffTime,
-    );
+    const recentSessionIds = recentRides.map((r) => r.id);
+
+    let recentAlerts: RiskAlert[] = [];
+    if (recentSessionIds.length > 0) {
+      const placeholders = recentSessionIds.map(() => "?").join(",");
+      recentAlerts = db
+        .prepare(
+          `
+        SELECT * FROM risk_alerts 
+        WHERE ride_session_id IN (${placeholders})
+      `,
+        )
+        .all(...recentSessionIds) as RiskAlert[];
+    }
 
     const totalRides = recentRides.length;
     const nightRides = recentRides.filter((r) => r.is_night_ride === 1).length;
@@ -692,9 +707,10 @@ export class RecoveryService {
         ? Number(((highRiskRides / totalRides) * 100).toFixed(1))
         : 0;
 
-    const rider = recentRides.length > 0
-      ? RiderService.getById(recentRides[0].rider_id)
-      : null;
+    const rider =
+      recentRides.length > 0
+        ? RiderService.getById(recentRides[0].rider_id)
+        : null;
 
     const avgIntensityScore =
       recentRides.length > 0
@@ -741,8 +757,6 @@ export class RecoveryService {
       }
     }
 
-    return stats.sort(
-      (a, b) => b.high_risk_rate - a.high_risk_rate,
-    );
+    return stats.sort((a, b) => b.high_risk_rate - a.high_risk_rate);
   }
 }
