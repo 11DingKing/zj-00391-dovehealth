@@ -188,18 +188,27 @@ export class RideService {
     threshold: number,
   ): number {
     const db = getDb();
-    const result = db
+    const points = db
       .prepare(
         `
-      SELECT COUNT(*) as count
+      SELECT heart_rate
       FROM ride_data_points
-      WHERE session_id = ? AND heart_rate > ?
+      WHERE session_id = ? AND heart_rate IS NOT NULL
       ORDER BY timestamp DESC
-      LIMIT 10
+      LIMIT 20
     `,
       )
-      .get(sessionId, threshold) as { count: number };
-    return result.count;
+      .all(sessionId) as { heart_rate: number }[];
+
+    let consecutive = 0;
+    for (const point of points) {
+      if (point.heart_rate > threshold) {
+        consecutive++;
+      } else {
+        break;
+      }
+    }
+    return consecutive;
   }
 
   private static countRecentLowCadence(
@@ -207,21 +216,27 @@ export class RideService {
     threshold: number,
   ): number {
     const db = getDb();
-    const result = db
+    const points = db
       .prepare(
         `
-      SELECT COUNT(*) as count
-      FROM (
-        SELECT * FROM ride_data_points
-        WHERE session_id = ? AND cadence IS NOT NULL AND cadence > 0
-        ORDER BY timestamp DESC
-        LIMIT 15
-      )
-      WHERE cadence < ?
+      SELECT cadence
+      FROM ride_data_points
+      WHERE session_id = ? AND cadence IS NOT NULL AND cadence > 0
+      ORDER BY timestamp DESC
+      LIMIT 20
     `,
       )
-      .get(sessionId, threshold) as { count: number };
-    return result.count;
+      .all(sessionId) as { cadence: number }[];
+
+    let consecutive = 0;
+    for (const point of points) {
+      if (point.cadence < threshold) {
+        consecutive++;
+      } else {
+        break;
+      }
+    }
+    return consecutive;
   }
 
   private static hasRecentAlert(

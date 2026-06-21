@@ -26,6 +26,7 @@ export function initDb(): void {
       maintenance_cycle_days INTEGER NOT NULL DEFAULT 90,
       status TEXT NOT NULL DEFAULT 'for_sale',
       rider_id TEXT,
+      pending_rider_id TEXT,
       last_maintenance_date TEXT,
       next_maintenance_date TEXT,
       total_km REAL NOT NULL DEFAULT 0,
@@ -144,4 +145,12 @@ export function initDb(): void {
     CREATE INDEX IF NOT EXISTS idx_risk_alerts_session ON risk_alerts(ride_session_id);
     CREATE INDEX IF NOT EXISTS idx_maintenance_vehicle ON maintenance_records(vehicle_id);
   `);
+
+  const columns = database.prepare("PRAGMA table_info(vehicles)").all() as {
+    name: string;
+  }[];
+  const hasPendingRiderId = columns.some((c) => c.name === "pending_rider_id");
+  if (!hasPendingRiderId) {
+    database.exec("ALTER TABLE vehicles ADD COLUMN pending_rider_id TEXT");
+  }
 }

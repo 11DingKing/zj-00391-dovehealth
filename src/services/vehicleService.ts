@@ -102,7 +102,24 @@ export class VehicleService {
   }
 
   static bindRider(vehicleId: string, riderId: string): Vehicle | undefined {
-    return this.updateStatus(vehicleId, "bound", riderId);
+    const db = getDb();
+    const vehicle = this.getById(vehicleId);
+    if (!vehicle) return undefined;
+
+    if (vehicle.status !== "for_sale") {
+      throw new Error("Vehicle not available for binding");
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `
+      UPDATE vehicles 
+      SET status = 'bound', rider_id = ?, pending_rider_id = NULL, updated_at = ?
+      WHERE id = ?
+    `,
+    ).run(riderId, now, vehicleId);
+
+    return this.getById(vehicleId);
   }
 
   static unbindRider(vehicleId: string): Vehicle | undefined {
@@ -110,10 +127,14 @@ export class VehicleService {
     const vehicle = this.getById(vehicleId);
     if (!vehicle) return undefined;
 
+    if (vehicle.status !== "bound") {
+      throw new Error("Vehicle is not bound");
+    }
+
     const now = new Date().toISOString();
     const stmt = db.prepare(`
       UPDATE vehicles 
-      SET status = 'for_sale', rider_id = NULL, updated_at = ?
+      SET status = 'for_sale', rider_id = NULL, pending_rider_id = NULL, updated_at = ?
       WHERE id = ?
     `);
 
@@ -122,11 +143,63 @@ export class VehicleService {
   }
 
   static sendToMaintenance(vehicleId: string): Vehicle | undefined {
-    return this.updateStatus(vehicleId, "maintenance");
+    const db = getDb();
+    const vehicle = this.getById(vehicleId);
+    if (!vehicle) return undefined;
+
+    if (vehicle.status !== "bound") {
+      throw new Error("Vehicle must be bound to send to maintenance");
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `
+      UPDATE vehicles 
+      SET status = 'maintenance', 
+          pending_rider_id = rider_id,
+          rider_id = NULL,
+          updated_at = ?
+      WHERE id = ?
+    `,
+    ).run(now, vehicleId);
+
+    return this.getById(vehicleId);
   }
 
   static returnFromMaintenance(vehicleId: string): Vehicle | undefined {
-    return this.updateStatus(vehicleId, "bound");
+    const db = getDb();
+    const vehicle = this.getById(vehicleId);
+    if (!vehicle) return undefined;
+
+    if (vehicle.status !== "maintenance") {
+      throw new Error("Vehicle is not in maintenance");
+    }
+
+    const now = new Date().toISOString();
+    if (vehicle.pending_rider_id) {
+      db.prepare(
+        `
+        UPDATE vehicles 
+        SET status = 'bound', 
+            rider_id = pending_rider_id,
+            pending_rider_id = NULL,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      ).run(now, vehicleId);
+    } else {
+      db.prepare(
+        `
+        UPDATE vehicles 
+        SET status = 'for_sale',
+            pending_rider_id = NULL,
+            updated_at = ?
+        WHERE id = ?
+      `,
+      ).run(now, vehicleId);
+    }
+
+    return this.getById(vehicleId);
   }
 
   static retire(vehicleId: string): Vehicle | undefined {
@@ -145,9 +218,9 @@ export class VehicleService {
     const db = getDb();
     return db
       .prepare(
-        "SELECT * FROM vehicles WHERE rider_id = ? ORDER BY created_at DESC",
+        "SELECT * FROM vehicles WHERE rider_id = ? OR pending_rider_id = ? ORDER BY created_at DESC",
       )
-      .all(riderId) as Vehicle[];
+      .all(riderId, riderId) as Vehicle[];
   }
 
   static getDistinctModels(): string[] {

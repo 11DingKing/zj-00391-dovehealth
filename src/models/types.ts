@@ -11,6 +11,7 @@ export interface Vehicle {
   maintenance_cycle_days: number;
   status: VehicleStatus;
   rider_id: string | null;
+  pending_rider_id: string | null;
   last_maintenance_date: string | null;
   next_maintenance_date: string | null;
   total_km: number;

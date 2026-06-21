@@ -115,9 +115,12 @@ export class StatsService {
       db
         .prepare(
           `
-      SELECT COUNT(DISTINCT v.rider_id) as count
+      SELECT COUNT(DISTINCT COALESCE(v.rider_id, v.pending_rider_id)) as count
       FROM vehicles v
-      WHERE v.model = ? AND v.status = 'bound' AND v.rider_id IS NOT NULL
+      WHERE v.model = ? 
+        AND v.status != 'retired' 
+        AND v.status != 'for_sale'
+        AND (v.rider_id IS NOT NULL OR v.pending_rider_id IS NOT NULL)
     `,
         )
         .get(model) as any
